@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nonogram Solver — demo</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 860px; margin: 24px auto; padding: 0 16px; color: #1a1a1a; }
+  h1 { font-size: 1.4em; margin-bottom: 4px; }
+  p { color: #555; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+  button, select { font: inherit; padding: 6px 12px; cursor: pointer; }
+  #status { font-weight: 600; min-height: 1.4em; }
+  #status.solved { color: #0a7a2f; }
+  table { border-collapse: collapse; margin: 8px 0; }
+  td { border: 1px solid #bbb; text-align: center; vertical-align: middle; padding: 0; }
+  td.clue { border: none; background: none; font-size: 11px; color: #333; padding: 2px 4px; }
+  td.cell { width: 26px; height: 26px; cursor: pointer; background: #fff; }
+  td.cell.filled { background: #1a1a1a; }
+  td.cell.empty { background: #eee; }
+  td.cell.empty::after { content: "×"; color: #999; }
+  textarea { width: 100%; height: 110px; font: 13px monospace; }
+  code { background: #f2f2f2; padding: 1px 4px; }
+</style>
+</head>
+<body>
+<h1>Nonogram Solver</h1>
+<p>A demo of the solver in <code>solver.js</code> — the same code the make.fun entry runs.
+Click a cell to cycle filled → empty → unknown. <b>Solve</b> fills the whole grid;
+<b>Step</b> runs one propagation pass; <b>Check</b> verifies the clues.</p>
+
+<div class="row">
+  <label>Puzzle:
+    <select id="puzzle"></select>
+  </label>
+  <button id="solve">Solve</button>
+  <button id="step">Step</button>
+  <button id="check">Check</button>
+  <button id="reset">Reset</button>
+</div>
+<div id="status"></div>
+<div id="board"></div>
+
+<h2>Load your own puzzle</h2>
+<p>Paste a <code>puzzle.txt</code> (first line <code>width height</code>, then row clues,
+then column clues; <code>0</code> means an empty line), then press Load.</p>
+<textarea id="input" spellcheck="false"></textarea>
+<div class="row"><button id="load">Load puzzle</button></div>
+
+<script type="module">
+import { parsePuzzle, solvePuzzle, propagate, makeWorkspace, verify, UNKNOWN, FILLED, EMPTY } from '../solver.js';
+
+const BUILTIN = {
+  'Heart (10×10)': `10 10
+2 2
+4 4
+10
+10
+8
+6
+4
+2
+0
+0
+3
+5
+6
+6
+6
+8
+7
+5
+4
+2`,
+  'Arrow (10×10)': `10 10
+1
+3
+5
+1
+1
+1
+1
+1
+1
+1
+0
+0
+1
+2
+10
+2
+1
+0
+0
+0`,
+  'Cross (15×15)': `15 15
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3
+3`,
+};
+
+let puzzle = null;
+let grid = null;
+let ws = null;
+const statusEl = document.getElementById('status');
+const boardEl = document.getElementById('board');
+const selectEl = document.getElementById('puzzle');
+
+for (const name of Object.keys(BUILTIN)) {
+  const opt = document.createElement('option');
+  opt.textContent = name;
+  selectEl.appendChild(opt);
+}
+
+function setStatus(text, solved = false) {
+  statusEl.textContent = text;
+  statusEl.className = solved ? 'solved' : '';
+}
+
+function loadPuzzle(text, name) {
+  try {
+    puzzle = parsePuzzle(text);
+  } catch (e) {
+    setStatus('Could not parse that puzzle: ' + e.message);
+    return;
+  }
+  grid = new Int8Array(puzzle.width * puzzle.height);
+  const maxLen = Math.max(puzzle.width, puzzle.height);
+  const maxClues = Math.max(...puzzle.rows.map((c) => c.length), ...puzzle.cols.map((c) => c.length), 1);
+  ws = makeWorkspace(maxLen, maxClues);
+  setStatus((name ? name + ' — ' : '') + puzzle.width + '×' + puzzle.height + '. Click cells, or press Solve.');
+  render();
+}
+
+function render() {
+  const { width: W, height: H, rows, cols } = puzzle;
+  const maxRowClues = Math.max(...rows.map((c) => c.length));
+  const maxColClues = Math.max(...cols.map((c) => c.length));
+  let html = '<table><tr><td class="clue"></td>';
+  for (let x = 0; x < W; x++) {
+    const clue = cols[x];
+    const pad = Array(maxColClues - clue.length).fill('');
+    html += '<td class="clue">' + [...pad, ...clue].join('<br>') + '</td>';
+  }
+  html += '</tr>';
+  for (let y = 0; y < H; y++) {
+    const clue = rows[y];
+    const pad = Array(maxRowClues - clue.length).fill('');
+    html += '<tr><td class="clue">' + [...pad, ...clue].join(' ') + '</td>';
+    for (let x = 0; x < W; x++) {
+      const v = grid[y * W + x];
+      const cls = v === FILLED ? 'filled' : v === EMPTY ? 'empty' : '';
+      html += `<td class="cell ${cls}" data-i="${y * W + x}"></td>`;
+    }
+    html += '</tr>';
+  }
+  boardEl.innerHTML = html + '</table>';
+}
+
+boardEl.addEventListener('click', (e) => {
+  const cell = e.target.closest('td.cell');
+  if (!cell) return;
+  const i = Number(cell.dataset.i);
+  grid[i] = grid[i] === UNKNOWN ? FILLED : grid[i] === FILLED ? EMPTY : UNKNOWN;
+  render();
+});
+
+document.getElementById('solve').addEventListener('click', () => {
+  const t0 = performance.now();
+  const r = solvePuzzle(puzzle, 1_200_000);
+  grid.set(r.grid);
+  render();
+  const ms = Math.round(performance.now() - t0);
+  setStatus(r.solved ? `Solved in ${ms} ms — every row and column matches its clues.` : `Could not finish in the budget (${ms} ms). Try Step a few times, or a smaller puzzle.`, r.solved);
+});
+
+document.getElementById('step').addEventListener('click', () => {
+  const before = grid.reduce((n, v) => n + (v === UNKNOWN ? 1 : 0), 0);
+  const r = propagate(puzzle, grid, 100000, ws);
+  render();
+  const after = grid.reduce((n, v) => n + (v === UNKNOWN ? 1 : 0), 0);
+  setStatus(r.status === 'solved' ? 'Solved — every row and column matches its clues.' : r.status === 'contradiction' ? 'Contradiction — these cells cannot satisfy the clues. Press Reset.' : `One pass: ${before - after} cells filled in, ${after} still unknown.`, r.status === 'solved');
+});
+
+document.getElementById('check').addEventListener('click', () => {
+  const unknown = grid.reduce((n, v) => n + (v === UNKNOWN ? 1 : 0), 0);
+  if (unknown > 0) { setStatus(`${unknown} cells still unknown — fill them in first.`); return; }
+  setStatus(verify(puzzle, grid) ? 'Correct! Every row and column matches its clues.' : 'Not quite — some row or column does not match its clues.', verify(puzzle, grid));
+});
+
+document.getElementById('reset').addEventListener('click', () => {
+  grid.fill(UNKNOWN);
+  render();
+  setStatus('Cleared.');
+});
+
+selectEl.addEventListener('change', () => loadPuzzle(BUILTIN[selectEl.value], selectEl.value));
+document.getElementById('load').addEventListener('click', () => {
+  loadPuzzle(document.getElementById('input').value, '');
+});
+
+loadPuzzle(BUILTIN[selectEl.value], selectEl.value);
+</script>
+</body>
+</html>
